@@ -36,10 +36,14 @@ HaierMessage::HaierMessage(FrameType frame_type, uint16_t subcommand, const uint
 
 HaierMessage::HaierMessage(const HaierMessage &source) : frame_type_(source.frame_type_),
   subcommand_(source.subcommand_),
-  data_size_(source.data_size_)
+  data_size_(source.data_size_),
+  data_(nullptr)
 {
-  this->data_ = new uint8_t[this->data_size_];
-  memcpy(this->data_, source.data_, this->data_size_);
+  if (this->data_size_ > 0)
+  {
+    this->data_ = new uint8_t[this->data_size_];
+    memcpy(this->data_, source.data_, this->data_size_);
+  }
 }
 
 HaierMessage::HaierMessage(HaierMessage &&source) noexcept : frame_type_(source.frame_type_),
@@ -59,11 +63,17 @@ HaierMessage &HaierMessage::operator=(const HaierMessage &source)
 {
   if (this != &source)
   {
+    uint8_t *new_data = nullptr;
+    if (source.data_size_ > 0)
+    {
+      new_data = new uint8_t[source.data_size_];
+      memcpy(new_data, source.data_, source.data_size_);
+    }
+    delete[] this->data_;
     this->frame_type_ = source.frame_type_;
     this->subcommand_ = source.subcommand_;
     this->data_size_ = source.data_size_;
-    this->data_ = new uint8_t[data_size_];
-    memcpy(this->data_, source.data_, this->data_size_);
+    this->data_ = new_data;
   }
   return *this;
 }
@@ -72,11 +82,13 @@ HaierMessage &HaierMessage::operator=(HaierMessage &&source) noexcept
 {
   if (this != &source)
   {
+    delete[] this->data_;
     this->frame_type_ = source.frame_type_;
     this->subcommand_ = source.subcommand_;
     this->data_size_ = source.data_size_;
     this->data_ = source.data_;
     source.data_ = nullptr;
+    source.data_size_ = 0;
   }
   return *this;
 }
