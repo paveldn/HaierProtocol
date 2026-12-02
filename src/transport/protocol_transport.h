@@ -34,6 +34,7 @@ public:
 	void reset_protocol() noexcept;
 	virtual ~TransportLevelHandler();
 protected:
+	void check_frame_timeout_(std::chrono::steady_clock::time_point now);
 	void clear_();
 	void drop_bytes_(size_t size);
 	FrameError parse_frame_body_(size_t raw_size, size_t& consumed);
@@ -44,6 +45,7 @@ protected:
 	bool                            frame_start_found_;
 	HaierFrame                      current_frame_;
 	std::chrono::steady_clock::time_point   frame_start_;
+	std::chrono::steady_clock::time_point   last_data_time_;
 	std::queue<TimestampedFrame>    incoming_queue_;
 };
 
