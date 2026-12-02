@@ -1,6 +1,8 @@
 #include <stdint.h>
 #include <iostream>
 #include <cassert>
+#include <chrono>
+#include <thread>
 #include "utils/circular_buffer.h"
 #include "utils/protocol_stream.h"
 #include "utils/haier_log.h"
@@ -154,6 +156,51 @@ int main()
         auto buf_size = stream.get_bytes_counter() - old_size;
         if (buf_size != 2 + haier_protocol::FRAME_HEADER_SIZE + sizeof(buffer) + 1 + 2)
             HAIER_LOGE("Buffers don't match!");
+        TEST_END(0, 0);
+    }
+#endif
+#if defined(RUN_ALL_TESTS) || defined(RUN_TEST9)
+    {
+        // Incomplete frame followed by a pause: it must be dropped by the frame timeout,
+        // and the next frame must be received with its arrival time
+        TEST_START(9);
+        uint8_t frame[] = { 0xFF, 0xFF, 0x0A, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x4D, 0x01, 0x99, 0xB3, 0xB4 };
+        stream.addBuffer(frame, 12);
+        transport.read_data();
+        transport.process_data();
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        stream.addBuffer(frame, sizeof(frame));
+        transport.read_data();
+        transport.process_data();
+        haier_protocol::TimestampedFrame tsframe;
+        size_t frames = 0;
+        while (transport.pop(tsframe))
+            ++frames;
+        if (frames != 1)
+            HAIER_LOGE("Expected 1 frame after the timeout, got %u", (unsigned) frames);
+        else if (std::chrono::steady_clock::now() - tsframe.timestamp > std::chrono::seconds(1))
+            HAIER_LOGE("Frame timestamp is not set");
+        TEST_END(1, 0); // One "Frame timeout!" warning expected
+    }
+#endif
+#if defined(RUN_ALL_TESTS) || defined(RUN_TEST10)
+    {
+        // Slow frame: each byte comes after a short pause, the whole frame takes longer than FRAME_TIMEOUT
+        TEST_START(10);
+        uint8_t frame[] = { 0xFF, 0xFF, 0x0A, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x4D, 0x01, 0x99, 0xB3, 0xB4 };
+        for (size_t i = 0; i < sizeof(frame); i++)
+        {
+            stream.addByte(frame[i]);
+            transport.read_data();
+            transport.process_data();
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        haier_protocol::TimestampedFrame tsframe;
+        size_t frames = 0;
+        while (transport.pop(tsframe))
+            ++frames;
+        if (frames != 1)
+            HAIER_LOGE("Expected 1 frame, got %u", (unsigned) frames);
         TEST_END(0, 0);
     }
 #endif
