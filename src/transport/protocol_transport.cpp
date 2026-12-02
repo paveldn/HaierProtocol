@@ -39,6 +39,10 @@ uint8_t TransportLevelHandler::send_data(uint8_t frame_type, const uint8_t *data
 
 size_t TransportLevelHandler::read_data()
 {
+  std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+  // Must run before new bytes are read, otherwise an incomplete frame would take
+  // the beginning of the next frame as its missing part
+  this->check_frame_timeout_(now);
   size_t count = this->stream_.available();
   if (count >= this->buffer_.get_capacity())
     count = this->buffer_.get_capacity();
@@ -74,25 +78,29 @@ size_t TransportLevelHandler::read_data()
     log_haier_buffers(haier_protocol::HaierLogLevel::LEVEL_VERBOSE, "Received data:", buf1, size1, buf2, size2);
   }
 #endif
+  if (size1 + size2 > 0)
+    this->last_data_time_ = now;
   return size1 + size2;
+}
+
+void TransportLevelHandler::check_frame_timeout_(std::chrono::steady_clock::time_point now)
+{
+  // Frame timeout is measured from the last received byte, not from the frame start:
+  // a long frame with many escaped bytes can take more than FRAME_TIMEOUT at 9600 baud
+  if (this->frame_start_found_ &&
+      (std::chrono::duration_cast<std::chrono::milliseconds>(now - this->last_data_time_) > FRAME_TIMEOUT))
+  {
+    HAIER_LOGW("Frame timeout!");
+    this->drop_bytes_(this->pos_);
+    this->pos_ = 0;
+    this->sep_count_ = 0;
+    this->frame_start_found_ = false;
+    this->current_frame_.reset();
+  }
 }
 
 void TransportLevelHandler::process_data()
 {
-  if (this->current_frame_.get_status() > FrameStatus::FRAME_EMPTY)
-  {
-    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - this->frame_start_) > FRAME_TIMEOUT)
-    {
-      // Timeout
-      HAIER_LOGW("Frame timeout!");
-      this->drop_bytes_(this->pos_);
-      this->pos_ = 0;
-      this->sep_count_ = 0;
-      this->frame_start_found_ = false;
-      this->current_frame_.reset();
-    }
-  }
   if (!this->buffer_.empty())
   {
     size_t buf_size = this->buffer_.get_size();
@@ -112,6 +120,7 @@ void TransportLevelHandler::process_data()
           if (this->pos_ - bytes_to_drop == FRAME_SEPARATORS_COUNT)
           {
             this->frame_start_found_ = true;
+            this->frame_start_ = std::chrono::steady_clock::now();
             if (bytes_to_drop > 0)
             {
               // Dropping garbage
