@@ -1,12 +1,14 @@
 #include <stdint.h>
 #include <iostream>
 #include <cassert>
+#include <cstring>
 #include "utils/circular_buffer.h"
 #include "utils/protocol_stream.h"
 #include "utils/haier_log.h"
 #include "utils/circular_buffer.h"
 #include "transport/haier_frame.h"
 #include "transport/protocol_transport.h"
+#include "protocol/haier_message.h"
 #include "console_log.h"
 #include "test_macro.h"
 
@@ -154,6 +156,34 @@ int main()
         auto buf_size = stream.get_bytes_counter() - old_size;
         if (buf_size != 2 + haier_protocol::FRAME_HEADER_SIZE + sizeof(buffer) + 1 + 2)
             HAIER_LOGE("Buffers don't match!");
+        TEST_END(0, 0);
+    }
+#endif
+#if defined(RUN_ALL_TESTS) || defined(RUN_TEST11)
+    {
+        // HaierMessage copy and move: data must be copied or moved correctly, old data must be released
+        // (build with -fsanitize=address to check for leaks)
+        TEST_START(11);
+        const uint8_t data1[] = { 0x00, 0x01 };
+        const uint8_t data2[] = { 0x4D, 0x01, 0x02 };
+        haier_protocol::HaierMessage msg1(haier_protocol::FrameType::CONTROL, 0x5D01, data1, sizeof(data1));
+        haier_protocol::HaierMessage msg2(haier_protocol::FrameType::STATUS, data2, sizeof(data2));
+        haier_protocol::HaierMessage empty(haier_protocol::FrameType::CONFIRM);
+        msg1 = msg2;
+        if ((msg1.get_data_size() != sizeof(data2)) || (memcmp(msg1.get_data(), data2, sizeof(data2)) != 0))
+            HAIER_LOGE("Copy assignment failed");
+        msg1 = haier_protocol::HaierMessage(haier_protocol::FrameType::CONTROL, 0x5D01, data1, sizeof(data1));
+        if ((msg1.get_sub_command() != 0x5D01) || (msg1.get_data_size() != sizeof(data1)) || (memcmp(msg1.get_data(), data1, sizeof(data1)) != 0))
+            HAIER_LOGE("Move assignment failed");
+        msg1 = empty;
+        haier_protocol::HaierMessage copy(empty);
+        if ((msg1.get_data_size() != 0) || (copy.get_data_size() != 0) || (copy.get_frame_type() != haier_protocol::FrameType::CONFIRM))
+            HAIER_LOGE("Copy of a message without data failed");
+        haier_protocol::HaierMessage moved(std::move(msg2));
+        haier_protocol::HaierMessage target(haier_protocol::FrameType::CONTROL, data1, sizeof(data1));
+        target = std::move(moved);
+        if ((target.get_data_size() != sizeof(data2)) || (memcmp(target.get_data(), data2, sizeof(data2)) != 0))
+            HAIER_LOGE("Move assignment of a moved message failed");
         TEST_END(0, 0);
     }
 #endif
