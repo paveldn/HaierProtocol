@@ -333,7 +333,7 @@ haier_protocol::HandlerError alarm_status_report_answer_handler(haier_protocol::
         return haier_protocol::HandlerError::WRONG_MESSAGE_STRUCTURE;
     }
     else
-      return haier_protocol::HandlerError::INVALID_ANSWER;
+      return haier_protocol::HandlerError::NOT_AN_ANSWER;
   }
   else
     return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;

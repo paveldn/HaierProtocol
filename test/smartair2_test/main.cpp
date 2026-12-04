@@ -33,9 +33,12 @@ haier_protocol::HandlerError client_answers_handler(haier_protocol::FrameType me
 		HAIER_LOGW("Unexpected command 0x%02X", message_type);
 		return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;
 	}
+	if (answer_type == haier_protocol::FrameType::INVALID) {
+		HAIER_LOGW("Command 0x%02X was rejected", message_type);
+		return haier_protocol::HandlerError::HANDLER_OK;
+	}
 	if (expected_answers[ind][1] != answer_type) {
-		HAIER_LOGW("Unexpected answer 0x%02X for command 0x%02X", answer_type, message_type);
-		return haier_protocol::HandlerError::INVALID_ANSWER;
+		return haier_protocol::HandlerError::NOT_AN_ANSWER;
 	}
 	HAIER_LOGI("Answer 0x%02X received for command 0x%02X", answer_type, message_type);
 	return haier_protocol::HandlerError::HANDLER_OK;
@@ -68,7 +71,7 @@ int main(int argc, char** argv) {
 			smartair2_client.loop();
 			smartair2_server.loop();
 		}
-		TEST_END(2, 0);
+		TEST_END(1, 0);
 	}
 #endif
 #if defined(RUN_ALL_TESTS) || defined(RUN_TEST2)

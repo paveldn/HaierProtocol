@@ -14,6 +14,9 @@
 using namespace esphome::haier::hon_protocol;
 
 HvacFullStatus ac_full_state;
+size_t answer_handler_calls = 0;
+size_t alarm_handler_calls = 0;
+size_t confirm_handler_calls = 0;
 
 haier_protocol::FrameType expected_answers[][2] = {
 	{haier_protocol::FrameType::GET_DEVICE_VERSION, haier_protocol::FrameType::GET_DEVICE_VERSION_RESPONSE},
@@ -26,6 +29,7 @@ haier_protocol::FrameType expected_answers[][2] = {
 };
 
 haier_protocol::HandlerError client_answers_handler(haier_protocol::FrameType message_type, haier_protocol::FrameType answer_type, const uint8_t* buffer, size_t size) {
+	answer_handler_calls++;
 	unsigned int ind = 0;
 	while (expected_answers[ind][0] != haier_protocol::FrameType::UNKNOWN_FRAME_TYPE) {
 		if (message_type == expected_answers[ind][0])
@@ -36,11 +40,58 @@ haier_protocol::HandlerError client_answers_handler(haier_protocol::FrameType me
 		HAIER_LOGW("Unexpected command 0x%02X", message_type);
 		return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;
 	}
+	if (answer_type == haier_protocol::FrameType::INVALID) {
+		HAIER_LOGW("Command 0x%02X was rejected", message_type);
+		return haier_protocol::HandlerError::HANDLER_OK;
+	}
 	if (expected_answers[ind][1] != answer_type) {
-		HAIER_LOGW("Unexpected answer 0x%02X for command 0x%02X", answer_type, message_type);
-		return haier_protocol::HandlerError::INVALID_ANSWER;
+		return haier_protocol::HandlerError::NOT_AN_ANSWER;
 	}
 	HAIER_LOGI("Answer 0x%02X received for command 0x%02X", answer_type, message_type);
+	return haier_protocol::HandlerError::HANDLER_OK;
+}
+
+haier_protocol::HandlerError interleaved_alarm_handler(haier_protocol::ProtocolHandler* protocol_handler, haier_protocol::FrameType type, const uint8_t* buffer, size_t size) {
+	if (type != haier_protocol::FrameType::ALARM_STATUS)
+		return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;
+	alarm_handler_calls++;
+	protocol_handler->send_answer(haier_protocol::HaierMessage(haier_protocol::FrameType::CONFIRM));
+	return haier_protocol::HandlerError::HANDLER_OK;
+}
+
+haier_protocol::HandlerError confirm_message_handler(haier_protocol::ProtocolHandler* protocol_handler, haier_protocol::FrameType type, const uint8_t* buffer, size_t size) {
+	if (type != haier_protocol::FrameType::CONFIRM)
+		return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;
+	confirm_handler_calls++;
+	protocol_handler->no_answer();
+	return haier_protocol::HandlerError::HANDLER_OK;
+}
+
+haier_protocol::HandlerError interleaved_alarm_status_request_handler(haier_protocol::ProtocolHandler* protocol_handler, haier_protocol::FrameType type, const uint8_t* buffer, size_t size) {
+	if (type != haier_protocol::FrameType::CONTROL)
+		return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;
+	protocol_handler->send_answer(haier_protocol::HaierMessage(haier_protocol::FrameType::ALARM_STATUS));
+	protocol_handler->send_message_without_answer(haier_protocol::HaierMessage(haier_protocol::FrameType::STATUS), true);
+	return haier_protocol::HandlerError::HANDLER_OK;
+}
+
+haier_protocol::HandlerError validating_status_answer_handler(haier_protocol::FrameType request_type, haier_protocol::FrameType answer_type, const uint8_t* buffer, size_t size) {
+	answer_handler_calls++;
+	if (request_type != haier_protocol::FrameType::CONTROL)
+		return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;
+	if (answer_type != haier_protocol::FrameType::STATUS)
+		return haier_protocol::HandlerError::NOT_AN_ANSWER;
+	if (size != 1)
+		return haier_protocol::HandlerError::WRONG_MESSAGE_STRUCTURE;
+	return haier_protocol::HandlerError::HANDLER_OK;
+}
+
+haier_protocol::HandlerError malformed_then_valid_status_request_handler(haier_protocol::ProtocolHandler* protocol_handler, haier_protocol::FrameType type, const uint8_t* buffer, size_t size) {
+	if (type != haier_protocol::FrameType::CONTROL)
+		return haier_protocol::HandlerError::UNEXPECTED_MESSAGE;
+	protocol_handler->send_answer(haier_protocol::HaierMessage(haier_protocol::FrameType::STATUS));
+	const uint8_t valid_status_data = 0;
+	protocol_handler->send_message_without_answer(haier_protocol::HaierMessage(haier_protocol::FrameType::STATUS, &valid_status_data, sizeof(valid_status_data)), true);
 	return haier_protocol::HandlerError::HANDLER_OK;
 }
 
@@ -84,6 +135,8 @@ int main(int argc, char** argv) {
 	ac_full_state = get_ac_state_ref();
 	hon_client.set_default_answer_handler(client_answers_handler);
 	hon_client.set_message_handler(haier_protocol::FrameType::STATUS, std::bind(get_status_message_handler, &hon_client, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+	hon_client.set_message_handler(haier_protocol::FrameType::ALARM_STATUS, std::bind(interleaved_alarm_handler, &hon_client, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+	hon_server.set_message_handler(haier_protocol::FrameType::CONFIRM, std::bind(confirm_message_handler, &hon_server, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
 #if defined(RUN_ALL_TESTS) || defined(RUN_TEST1)
 	{
 		TEST_START(1);
@@ -179,6 +232,52 @@ int main(int argc, char** argv) {
 		// Sending another status request. Should be no warning this time
 		hon_client.send_message_without_answer(status_request_message, true);
 		CLIENT_SERVER_LOOP();
+		TEST_END(1, 0);
+	}
+#endif
+#if defined(RUN_ALL_TESTS) || defined(RUN_TEST9)
+	{
+		// An appliance-initiated alarm must not consume a pending CONTROL request.
+		TEST_START(9);
+		answer_handler_calls = 0;
+		alarm_handler_calls = 0;
+		confirm_handler_calls = 0;
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		hon_server.set_cooldown_interval(0);
+		hon_server.set_message_handler(haier_protocol::FrameType::CONTROL, std::bind(interleaved_alarm_status_request_handler, &hon_server, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+		const haier_protocol::HaierMessage status_request_message(haier_protocol::FrameType::CONTROL, (uint16_t)SubcommandsControl::GET_USER_DATA);
+		hon_client.send_message(status_request_message, true);
+		hon_client.loop();
+		hon_server.loop();
+		hon_client.loop();
+		if (!hon_client.is_waiting_for_answer() || (hon_client.get_outgoing_queue_size() != 1) || (alarm_handler_calls != 1) || (answer_handler_calls != 1))
+			HAIER_LOGE("Interleaved alarm consumed the pending CONTROL request");
+		hon_server.loop();
+		hon_client.loop();
+		if (hon_client.is_waiting_for_answer() || (hon_client.get_outgoing_queue_size() != 0) || (confirm_handler_calls != 1) || (answer_handler_calls != 2))
+			HAIER_LOGE("Pending CONTROL request did not complete with STATUS");
+		TEST_END(0, 0);
+	}
+#endif
+#if defined(RUN_ALL_TESTS) || defined(RUN_TEST10)
+	{
+		// A malformed answer must leave the request pending for a later valid answer.
+		TEST_START(10);
+		answer_handler_calls = 0;
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		hon_client.set_answer_handler(haier_protocol::FrameType::CONTROL, validating_status_answer_handler);
+		hon_server.set_message_handler(haier_protocol::FrameType::CONTROL, std::bind(malformed_then_valid_status_request_handler, &hon_server, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+		const haier_protocol::HaierMessage status_request_message(haier_protocol::FrameType::CONTROL, (uint16_t)SubcommandsControl::GET_USER_DATA);
+		hon_client.send_message(status_request_message, true);
+		hon_client.loop();
+		hon_server.loop();
+		hon_client.loop();
+		if (!hon_client.is_waiting_for_answer() || (hon_client.get_outgoing_queue_size() != 1) || (answer_handler_calls != 1))
+			HAIER_LOGE("Malformed answer consumed the pending CONTROL request");
+		hon_server.loop();
+		hon_client.loop();
+		if (hon_client.is_waiting_for_answer() || (hon_client.get_outgoing_queue_size() != 0) || (answer_handler_calls != 2))
+			HAIER_LOGE("Valid STATUS did not complete the pending CONTROL request");
 		TEST_END(1, 0);
 	}
 #endif

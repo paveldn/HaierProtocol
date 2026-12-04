@@ -59,25 +59,7 @@ void ProtocolHandler::loop()
       {
         TimestampedFrame frame;
         this->transport_.pop(frame);
-        FrameType msg_type = (FrameType) frame.frame.get_frame_type();
-        this->incoming_message_crc_status_ = frame.frame.get_use_crc();
-        std::map<FrameType, MessageHandler>::const_iterator handler = this->message_handlers_map_.find(msg_type);
-        this->processing_message_ = true;
-        this->answer_sent_ = false;
-        HandlerError hres;
-        if (handler != this->message_handlers_map_.end())
-          hres = handler->second(msg_type, frame.frame.get_data(), frame.frame.get_data_size());
-        else
-          hres = default_message_handler_(msg_type, frame.frame.get_data(), frame.frame.get_data_size());
-        this->processing_message_ = false;
-        if (hres != HandlerError::HANDLER_OK)
-        {
-          HAIER_LOGW("Message handler error, msg=%02X, err=%d", msg_type, hres);
-        }
-        else if (!this->answer_sent_)
-        {
-          HAIER_LOGW("No answer sent in incoming messages handler, message type %02X", msg_type);
-        }
+        this->process_message_(frame);
       }
       {
         if ((!this->outgoing_messages_.empty()) && (now >= this->cooldown_time_point_) && (now >= this->retry_time_point_))
@@ -146,16 +128,50 @@ void ProtocolHandler::loop()
         hres = handler->second(this->last_message_type_, msg_type, frame.frame.get_data(), frame.frame.get_data_size());
       else
         hres = this->default_answer_handler_(this->last_message_type_, msg_type, frame.frame.get_data(), frame.frame.get_data_size());
-      if (hres != HandlerError::HANDLER_OK)
+      if (hres == HandlerError::HANDLER_OK)
       {
+        // Correct answer received, finish the pending request.
+        this->outgoing_messages_.pop();
+        this->retry_time_point_ = now;
+        state_ = ProtocolState::IDLE;
+      }
+      else if (hres == HandlerError::NOT_AN_ANSWER)
+      {
+        // An appliance may initiate its own transaction while a request is pending.
+        // Process that frame normally and keep waiting for the pending answer.
+        this->process_message_(frame);
+      }
+      else
+      {
+        // The frame was considered an answer but could not be processed. Keep the
+        // request pending so its normal retry/timeout policy remains in effect.
         HAIER_LOGW("Answer handler error, msg=%02X, answ=%02X, err=%d", this->last_message_type_, msg_type, hres);
       }
-      // Answer received, remove message
-      this->outgoing_messages_.pop();
-      this->retry_time_point_ = now;
-      state_ = ProtocolState::IDLE;
     }
     break;
+  }
+}
+
+void ProtocolHandler::process_message_(TimestampedFrame& frame)
+{
+  FrameType msg_type = (FrameType) frame.frame.get_frame_type();
+  this->incoming_message_crc_status_ = frame.frame.get_use_crc();
+  std::map<FrameType, MessageHandler>::const_iterator handler = this->message_handlers_map_.find(msg_type);
+  this->processing_message_ = true;
+  this->answer_sent_ = false;
+  HandlerError hres;
+  if (handler != this->message_handlers_map_.end())
+    hres = handler->second(msg_type, frame.frame.get_data(), frame.frame.get_data_size());
+  else
+    hres = this->default_message_handler_(msg_type, frame.frame.get_data(), frame.frame.get_data_size());
+  this->processing_message_ = false;
+  if (hres != HandlerError::HANDLER_OK)
+  {
+    HAIER_LOGW("Message handler error, msg=%02X, err=%d", msg_type, hres);
+  }
+  else if (!this->answer_sent_)
+  {
+    HAIER_LOGW("No answer sent in incoming messages handler, message type %02X", msg_type);
   }
 }
 

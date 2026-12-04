@@ -23,6 +23,9 @@ enum class HandlerError
 	RUNTIME_ERROR,
 	UNKNOWN_ERROR,
 	INVALID_ANSWER,
+	// The received frame is not an answer to the pending request.
+	// Answer handlers must not modify state before returning this value.
+	NOT_AN_ANSWER,
 };
 
 // Message handler type. Expected that function sends answer back.
@@ -37,7 +40,9 @@ using MessageHandler = std::function<HandlerError(FrameType, const uint8_t*, siz
 // argument 2: Incoming message type
 // argument 3: Incoming data buffer (nullptr if none)
 // argument 4: Incoming data buffer size
-// return: Result of processing
+// return: Result of processing. NOT_AN_ANSWER dispatches the frame as an
+// incoming message and leaves the request pending. The handler must return
+// NOT_AN_ANSWER without causing side effects.
 using AnswerHandler = std::function<HandlerError(FrameType, FrameType, const uint8_t*, size_t)>;
 
 // Timeout handler type.
@@ -81,6 +86,7 @@ public:
 	virtual void loop();
 protected:
 	bool write_message_(const HaierMessage& message, bool use_crc);
+	void process_message_(TimestampedFrame& frame);
 	enum class ProtocolState
 	{
 		IDLE,

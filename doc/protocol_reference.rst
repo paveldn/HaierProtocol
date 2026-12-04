@@ -160,7 +160,14 @@ Loop algorithm (high-level):
    - If queued outgoing message exists and timing allows, send it.
 3. In ``WAITING_FOR_ANSWER``:
    - On timeout: retry or call timeout handler when retries are exhausted.
-   - On incoming frame: dispatch answer handler and finish request.
+   - Dispatch each incoming frame to the pending request's answer handler.
+   - ``HANDLER_OK`` finishes and removes the pending request.
+   - ``NOT_AN_ANSWER`` dispatches the frame to its message handler and keeps waiting.
+   - Any other handler error keeps the request pending for its normal retry/timeout policy.
+
+An answer handler must return ``NOT_AN_ANSWER`` before making any observable state
+changes. This lets protocol-specific handlers classify frames without requiring the
+transport layer to assume relationships between frame type values.
 
 Handler APIs:
 
