@@ -31,7 +31,8 @@ jobs:
       run: ./${{ matrix.test_name }}
   tools_windows:
     name: Building ${{ matrix.project_name }} in Windows
-    runs-on: windows-latest
+    # Keep the runner aligned with the explicitly requested VS 2022 generator.
+    runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
